@@ -48,7 +48,7 @@ export function getCurrentLocale(): string {
  * @param key 消息键名
  * @returns 完整的消息对象
  */
-export function getMessageObject(key: string): chrome.i18n.LanguageCode | undefined {
+export function getMessageObject(key: string): undefined {
   // Chrome 不提供直接获取消息对象的 API
   // 这个函数主要用于开发调试
   return undefined;

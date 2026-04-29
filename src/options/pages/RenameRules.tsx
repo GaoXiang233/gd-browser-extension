@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { browserApi } from '@/shared/utils/browserApi';
-import { DEFAULT_SETTINGS, DEFAULT_RENAME_RULES } from '@/shared/constants';
+import { DEFAULT_SETTINGS, DEFAULT_RENAME_RULES, STORAGE_KEYS } from '@/shared/constants';
 import type { ExtensionSettings, RenameRules, NumberingFormat, NumberingPosition } from '@/shared/types';
 import { t } from '@/shared/utils/i18n';
 import { applyRenameRules, splitFilename } from '@/shared/utils/urlParser';

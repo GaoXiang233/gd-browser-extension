@@ -87,7 +87,12 @@ function parseM3U8Info(url: string): {
 } {
   const lowerUrl = url.toLowerCase();
   
-  const result = {
+  const result: {
+    isMasterPlaylist: boolean;
+    isMediaPlaylist: boolean;
+    resolution?: string;
+    bandWidth?: number;
+  } = {
     isMasterPlaylist: false,
     isMediaPlaylist: false
   };

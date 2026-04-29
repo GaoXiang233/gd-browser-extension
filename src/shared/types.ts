@@ -64,7 +64,7 @@ export interface Link {
   category: FileCategory;
   selected: boolean;
   capturedAt: number;
-  source: 'page' | 'contextMenu' | 'manual';
+  source: 'page' | 'contextMenu' | 'manual' | 'iframe' | 'network';
 
   // 网络层采集的上下文信息（仅运行时内存，不持久化）
   contentType?: string;
@@ -293,7 +293,7 @@ export interface DownloadHistoryItem {
   sentAt: number;
   completedAt?: number;
   
-  source: 'page' | 'contextMenu' | 'manual' | 'network';
+  source: 'page' | 'contextMenu' | 'manual' | 'network' | 'iframe';
   referer?: string;
 }
 

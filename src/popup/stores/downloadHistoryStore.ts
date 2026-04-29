@@ -17,6 +17,8 @@ interface DownloadHistoryStore {
   loadHistory: () => Promise<void>;
   loadStats: () => Promise<void>;
   
+  applyFilters: () => void;
+  
   setSearchQuery: (query: string) => void;
   setCategoryFilter: (category: FileCategory | 'all') => void;
   setStatusFilter: (status: 'all' | 'success' | 'failed') => void;
