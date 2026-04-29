@@ -1,4 +1,4 @@
-import type { Aria2Config, Aria2RpcRequest, Aria2RpcResponse } from '@/shared/types';
+import type { Aria2Config, Aria2RpcRequest, Aria2RpcResponse, Aria2DownloadStatus, Aria2GlobalStat } from '@/shared/types';
 
 /**
  * aria2 JSON-RPC WebSocket 客户端
@@ -128,6 +128,106 @@ export class Aria2RpcClient {
         }
       }, 30000);
     });
+  }
+
+  // ========== 便捷方法 ==========
+
+  /**
+   * 获取全局状态
+   */
+  async getGlobalStat(): Promise<Aria2GlobalStat> {
+    return this.call('aria2.getGlobalStat');
+  }
+
+  /**
+   * 获取活跃下载任务列表
+   */
+  async tellActive(): Promise<Aria2DownloadStatus[]> {
+    return this.call('aria2.tellActive');
+  }
+
+  /**
+   * 获取等待中的下载任务列表
+   * @param offset 偏移量
+   * @param num 数量
+   */
+  async tellWaiting(offset: number = 0, num: number = 100): Promise<Aria2DownloadStatus[]> {
+    return this.call('aria2.tellWaiting', offset, num);
+  }
+
+  /**
+   * 获取已停止的下载任务列表
+   * @param offset 偏移量
+   * @param num 数量
+   */
+  async tellStopped(offset: number = 0, num: number = 100): Promise<Aria2DownloadStatus[]> {
+    return this.call('aria2.tellStopped', offset, num);
+  }
+
+  /**
+   * 获取指定下载任务的状态
+   * @param gid 任务 GID
+   */
+  async tellStatus(gid: string): Promise<Aria2DownloadStatus> {
+    return this.call('aria2.tellStatus', gid);
+  }
+
+  /**
+   * 暂停下载
+   * @param gid 任务 GID
+   */
+  async pause(gid: string): Promise<string> {
+    return this.call('aria2.pause', gid);
+  }
+
+  /**
+   * 暂停所有下载
+   */
+  async pauseAll(): Promise<string> {
+    return this.call('aria2.pauseAll');
+  }
+
+  /**
+   * 恢复下载（取消暂停）
+   * @param gid 任务 GID
+   */
+  async unpause(gid: string): Promise<string> {
+    return this.call('aria2.unpause', gid);
+  }
+
+  /**
+   * 恢复所有下载
+   */
+  async unpauseAll(): Promise<string> {
+    return this.call('aria2.unpauseAll');
+  }
+
+  /**
+   * 移除下载任务
+   * @param gid 任务 GID
+   */
+  async remove(gid: string): Promise<string> {
+    return this.call('aria2.remove', gid);
+  }
+
+  /**
+   * 强制移除下载任务
+   * @param gid 任务 GID
+   */
+  async forceRemove(gid: string): Promise<string> {
+    return this.call('aria2.forceRemove', gid);
+  }
+
+  /**
+   * 添加 URI 下载
+   * @param uris URL 列表
+   * @param options 下载选项
+   */
+  async addUri(uris: string[], options?: Record<string, any>): Promise<string> {
+    if (options) {
+      return this.call('aria2.addUri', uris, options);
+    }
+    return this.call('aria2.addUri', uris);
   }
 
   /**

@@ -4,9 +4,11 @@ import Connection from './pages/Connection';
 import LinkCapture from './pages/LinkCapture';
 import Privacy from './pages/Privacy';
 import { About } from './pages/About';
+import { RenameRules } from './pages/RenameRules';
+import ImportExport from './pages/ImportExport';
 import { t } from '@/shared/utils/i18n';
 
-type Page = 'general' | 'connection' | 'linkCapture' | 'privacy' | 'about';
+type Page = 'general' | 'connection' | 'linkCapture' | 'renameRules' | 'importExport' | 'privacy' | 'about';
 
 function App() {
   const [currentPage, setCurrentPage] = useState<Page>('general');
@@ -19,6 +21,10 @@ function App() {
         return <Connection />;
       case 'linkCapture':
         return <LinkCapture />;
+      case 'renameRules':
+        return <RenameRules />;
+      case 'importExport':
+        return <ImportExport />;
       case 'privacy':
         return <Privacy />;
       case 'about':
@@ -60,6 +66,20 @@ function App() {
           onClick={() => setCurrentPage('linkCapture')}
         >
           {t('navLinkCapture')}
+        </div>
+
+        <div
+          className={`options-nav-item ${currentPage === 'renameRules' ? 'active' : ''}`}
+          onClick={() => setCurrentPage('renameRules')}
+        >
+          Rename Rules
+        </div>
+
+        <div
+          className={`options-nav-item ${currentPage === 'importExport' ? 'active' : ''}`}
+          onClick={() => setCurrentPage('importExport')}
+        >
+          Import / Export
         </div>
 
         <div

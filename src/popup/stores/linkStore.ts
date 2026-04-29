@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Link } from '@/shared/types';
+import type { Link, FileCategory } from '@/shared/types';
 import { browserApi } from '@/shared/utils/browserApi';
 import { STORAGE_KEYS } from '@/shared/constants';
 import { sanitizeLinksForStorage } from '@/shared/utils/urlParser';
@@ -7,6 +7,7 @@ import { sanitizeLinksForStorage } from '@/shared/utils/urlParser';
 interface LinkStore {
   links: Link[];
   searchQuery: string;
+  categoryFilter: FileCategory | 'all';
   selectedCount: number;
   isConnected: boolean;
   
@@ -17,6 +18,7 @@ interface LinkStore {
   toggleLink: (id: string) => void;
   toggleAll: (selected: boolean) => void;
   setSearchQuery: (query: string) => void;
+  setCategoryFilter: (category: FileCategory | 'all') => void;
   clearAll: () => void;
   sendToGDownload: () => Promise<void>;
   checkConnection: () => Promise<void>;
@@ -25,6 +27,7 @@ interface LinkStore {
 export const useLinkStore = create<LinkStore>((set, get) => ({
   links: [],
   searchQuery: '',
+  categoryFilter: 'all',
   selectedCount: 0,
   isConnected: false,
 
@@ -127,8 +130,12 @@ export const useLinkStore = create<LinkStore>((set, get) => ({
     set({ searchQuery: query });
   },
 
+  setCategoryFilter: (category) => {
+    set({ categoryFilter: category });
+  },
+
   clearAll: () => {
-    set({ links: [], selectedCount: 0, searchQuery: '' });
+    set({ links: [], selectedCount: 0, searchQuery: '', categoryFilter: 'all' });
     browserApi.storage.set({ [STORAGE_KEYS.LINKS]: [] });
   },
 

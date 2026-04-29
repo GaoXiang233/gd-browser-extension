@@ -1,11 +1,118 @@
-import type { Link, ExtensionSettings } from '@/shared/types';
+import type { Link, ExtensionSettings, FileCategory } from '@/shared/types';
 import { browserApi } from '@/shared/utils/browserApi';
 import { STORAGE_KEYS, DEFAULT_SETTINGS } from '@/shared/constants';
-import { isBlacklisted, getDomain } from '@/shared/utils/urlParser';
+import { isBlacklisted, getDomain, getFileCategory } from '@/shared/utils/urlParser';
 
 /**
- * 设置缓存机制（避免在 webRequest 热路径频繁访问 storage）
+ * 流媒体相关常量
  */
+const STREAMING_EXTENSIONS = [
+  '.m3u8', '.m3u', '.mpd', '.m4s',
+  '.ts', '.m2ts', '.mts',
+  '.f4v', '.f4p', '.f4a', '.f4b',
+  '.ism', '.ismv', '.isma'
+];
+
+const STREAMING_MIME_TYPES = [
+  'application/x-mpegURL',
+  'application/vnd.apple.mpegurl',
+  'audio/mpegurl',
+  'video/MP2T',
+  'application/dash+xml',
+  'video/mp2t',
+  'application/octet-stream' // 可能被误标记的 TS 文件
+];
+
+const STREAMING_URL_PATTERNS = [
+  /\/playlist\.m3u8/i,
+  /\/index\.m3u8/i,
+  /\/manifest\.mpd/i,
+  /\.ts\?/i,
+  /\.m4s\?/i,
+  /segment/i,
+  /chunk/i,
+  /frag/i
+];
+
+/**
+ * 判断是否为流媒体链接
+ */
+function isStreamingMedia(request: CapturedRequest): boolean {
+  // 1. 检查扩展名
+  if (request.extension) {
+    const lowerExt = request.extension.toLowerCase();
+    if (STREAMING_EXTENSIONS.includes(lowerExt)) {
+      return true;
+    }
+  }
+  
+  // 2. 检查 URL 模式
+  const url = request.finalUrl.toLowerCase();
+  if (STREAMING_URL_PATTERNS.some(pattern => pattern.test(url))) {
+    return true;
+  }
+  
+  // 3. 检查 MIME 类型
+  if (request.contentType) {
+    const lowerType = request.contentType.toLowerCase();
+    if (STREAMING_MIME_TYPES.some(mime => lowerType.includes(mime.toLowerCase()))) {
+      // 对于 application/octet-stream，需要额外检查 URL 模式
+      if (lowerType.includes('application/octet-stream')) {
+        return STREAMING_URL_PATTERNS.some(pattern => pattern.test(url));
+      }
+      return true;
+    }
+  }
+  
+  // 4. 检查请求类型
+  if (request.type === 'media') {
+    // 媒体类型请求，如果 URL 包含视频/音频相关特征
+    const ext = request.extension?.toLowerCase();
+    if (ext && ['.mp4', '.webm', '.ogg', '.mkv'].includes(ext)) {
+      return true;
+    }
+  }
+  
+  return false;
+}
+
+/**
+ * 从 URL 中提取 M3U8 相关信息
+ */
+function parseM3U8Info(url: string): {
+  isMasterPlaylist: boolean;
+  isMediaPlaylist: boolean;
+  resolution?: string;
+  bandWidth?: number;
+} {
+  const lowerUrl = url.toLowerCase();
+  
+  const result = {
+    isMasterPlaylist: false,
+    isMediaPlaylist: false
+  };
+  
+  // 检查是否为 master 播放列表
+  if (lowerUrl.includes('master') || 
+      lowerUrl.includes('playlist') ||
+      lowerUrl.includes('index')) {
+    result.isMasterPlaylist = true;
+  }
+  
+  // 检查分辨率信息
+  const resolutionMatch = url.match(/(\d{3,4})[xX](\d{3,4})/);
+  if (resolutionMatch) {
+    result.resolution = `${resolutionMatch[1]}x${resolutionMatch[2]}`;
+  }
+  
+  // 检查带宽信息
+  const bandwidthMatch = url.match(/[Bb]andwidth[=:]?(\d+)/);
+  if (bandwidthMatch) {
+    result.bandWidth = parseInt(bandwidthMatch[1], 10);
+  }
+  
+  return result;
+}
 let cachedSettings: ExtensionSettings = DEFAULT_SETTINGS;
 let settingsLastLoaded = 0;
 const SETTINGS_CACHE_TTL = 5000; // 5 秒缓存
@@ -216,6 +323,26 @@ function getExtensionFromMimeType(mimeType: string): string | undefined {
  * 使用多层启发式规则，并应用用户设置过滤
  */
 async function isDownloadCandidate(request: CapturedRequest): Promise<boolean> {
+  // 0. 优先检测流媒体（M3U8、TS、MPD 等）
+  // 流媒体通常没有 Content-Disposition 或明显的文件大小指示，需要特殊处理
+  if (isStreamingMedia(request)) {
+    // 对于流媒体，排除太小的分段文件（通常是 TS 分片）
+    // 但 M3U8 播放列表文件通常很小，应该捕获
+    const url = request.finalUrl.toLowerCase();
+    if (url.includes('.m3u8') || url.includes('.m3u') || url.includes('.mpd')) {
+      // 播放列表文件总是捕获
+      console.log('[NetworkSniffer] Streaming playlist detected:', request.finalUrl);
+      return await applyUserFilters(request);
+    }
+    
+    // 对于 TS 分片，只有用户明确设置时才捕获
+    // 默认不捕获分片，因为通常播放器会自动处理
+    // 如果用户设置了捕获媒体类型，则捕获
+    if (request.contentType?.includes('video') || request.contentType?.includes('audio')) {
+      return await applyUserFilters(request);
+    }
+  }
+
   // 1. 强指示：Content-Disposition: attachment
   if (request.isAttachment) {
     return await applyUserFilters(request);
@@ -309,8 +436,11 @@ async function isDownloadCandidate(request: CapturedRequest): Promise<boolean> {
       '.exe', '.msi', '.dmg', '.pkg', '.deb', '.rpm', '.apk',
       '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
       '.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm',
+      '.m4v', '.mpg', '.mpeg', '.m2ts', '.ts', '.vob', '.ogv',
+      '.f4v', '.f4p', '.3gp', '.3g2',
       '.mp3', '.flac', '.wav', '.aac', '.ogg', '.m4a',
-      '.iso', '.img', '.torrent'
+      '.iso', '.img', '.torrent',
+      '.m3u8', '.m3u', '.mpd'
     ];
 
     if (downloadExtensions.includes(request.extension.toLowerCase())) {
@@ -419,6 +549,7 @@ function capturedRequestToLink(request: CapturedRequest): Link {
     filename,
     size: request.contentLength ?? null,
     fileType: extension,
+    category: getFileCategory(extension, request.contentType),
     selected: true,
     capturedAt: request.timestamp,
     source: 'page',

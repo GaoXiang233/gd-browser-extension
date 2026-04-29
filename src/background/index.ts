@@ -1,14 +1,188 @@
 import { Aria2RpcClient } from './aria2RpcClient';
 import { initNetworkSniffer } from './networkSniffer';
 import { browserApi } from '@/shared/utils/browserApi';
-import { DEFAULT_ARIA2_CONFIG, STORAGE_KEYS, DEFAULT_SETTINGS } from '@/shared/constants';
-import { sanitizeFilename } from '@/shared/utils/urlParser';
-import type { Message, MessageResponse, Link, SendResult } from '@/shared/types';
+import { DEFAULT_ARIA2_CONFIG, STORAGE_KEYS, DEFAULT_SETTINGS, DEFAULT_RENAME_RULES } from '@/shared/constants';
+import { sanitizeFilename, getFileExtension, getFileCategory, applyRenameRules, aria2StatusesToDownloadTasks } from '@/shared/utils/urlParser';
+import type { 
+  Message, MessageResponse, Link, SendResult, DownloadTask, Aria2GlobalStat,
+  DownloadHistoryItem, DownloadHistoryQuery, DownloadHistoryStats, FileCategory
+} from '@/shared/types';
 
 /**
  * 全局 aria2 客户端实例
  */
 let aria2Client: Aria2RpcClient | null = null;
+
+/**
+ * 历史记录最大数量限制
+ */
+const MAX_HISTORY_ITEMS = 500;
+
+/**
+ * 获取历史记录
+ */
+async function getDownloadHistory(): Promise<DownloadHistoryItem[]> {
+  const result = await browserApi.storage.get([STORAGE_KEYS.DOWNLOAD_HISTORY]);
+  return result[STORAGE_KEYS.DOWNLOAD_HISTORY] || [];
+}
+
+/**
+ * 保存历史记录
+ */
+async function saveDownloadHistory(history: DownloadHistoryItem[]): Promise<void> {
+  // 限制历史记录数量
+  let limitedHistory = history;
+  if (limitedHistory.length > MAX_HISTORY_ITEMS) {
+    limitedHistory = history.slice(history.length - MAX_HISTORY_ITEMS);
+  }
+  await browserApi.storage.set({ [STORAGE_KEYS.DOWNLOAD_HISTORY]: limitedHistory });
+}
+
+/**
+ * 添加历史记录
+ */
+async function addDownloadHistory(item: Omit<DownloadHistoryItem, 'id' | 'sentAt'>): Promise<DownloadHistoryItem> {
+  const history = await getDownloadHistory();
+  const newItem: DownloadHistoryItem = {
+    ...item,
+    id: `history_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+    sentAt: Date.now()
+  };
+  history.push(newItem);
+  await saveDownloadHistory(history);
+  return newItem;
+}
+
+/**
+ * 更新历史记录
+ */
+async function updateDownloadHistory(id: string, updates: Partial<DownloadHistoryItem>): Promise<DownloadHistoryItem | null> {
+  const history = await getDownloadHistory();
+  const index = history.findIndex(item => item.id === id);
+  if (index === -1) return null;
+  
+  history[index] = { ...history[index], ...updates };
+  await saveDownloadHistory(history);
+  return history[index];
+}
+
+/**
+ * 删除历史记录
+ */
+async function removeDownloadHistory(id: string): Promise<boolean> {
+  const history = await getDownloadHistory();
+  const filtered = history.filter(item => item.id !== id);
+  if (filtered.length === history.length) return false;
+  await saveDownloadHistory(filtered);
+  return true;
+}
+
+/**
+ * 清空历史记录
+ */
+async function clearDownloadHistory(ids?: string[]): Promise<void> {
+  if (ids && ids.length > 0) {
+    const history = await getDownloadHistory();
+    const filtered = history.filter(item => !ids.includes(item.id));
+    await saveDownloadHistory(filtered);
+  } else {
+    await saveDownloadHistory([]);
+  }
+}
+
+/**
+ * 查询历史记录
+ */
+async function queryDownloadHistory(query?: DownloadHistoryQuery): Promise<DownloadHistoryItem[]> {
+  let history = await getDownloadHistory();
+  
+  if (!query) {
+    return history.sort((a, b) => b.sentAt - a.sentAt);
+  }
+  
+  // 应用过滤
+  let filtered = [...history];
+  
+  // 关键词搜索
+  if (query.search) {
+    const searchLower = query.search.toLowerCase();
+    filtered = filtered.filter(item => 
+      item.filename.toLowerCase().includes(searchLower) ||
+      item.url.toLowerCase().includes(searchLower)
+    );
+  }
+  
+  // 分类筛选
+  if (query.category && query.category !== 'all') {
+    filtered = filtered.filter(item => item.category === query.category);
+  }
+  
+  // 状态筛选
+  if (query.success !== undefined) {
+    filtered = filtered.filter(item => item.success === query.success);
+  }
+  
+  // 日期范围
+  if (query.startDate) {
+    filtered = filtered.filter(item => item.sentAt >= query.startDate!);
+  }
+  if (query.endDate) {
+    filtered = filtered.filter(item => item.sentAt <= query.endDate!);
+  }
+  
+  // 排序（按时间倒序）
+  filtered.sort((a, b) => b.sentAt - a.sentAt);
+  
+  // 分页
+  if (query.offset !== undefined && query.limit !== undefined) {
+    filtered = filtered.slice(query.offset, query.offset + query.limit);
+  } else if (query.limit !== undefined) {
+    filtered = filtered.slice(0, query.limit);
+  }
+  
+  return filtered;
+}
+
+/**
+ * 获取历史记录统计
+ */
+async function getDownloadHistoryStats(): Promise<DownloadHistoryStats> {
+  const history = await getDownloadHistory();
+  const now = Date.now();
+  const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
+  const thirtyDaysAgo = now - 30 * 24 * 60 * 60 * 1000;
+  
+  const categories: Record<FileCategory, number> = {
+    video: 0,
+    audio: 0,
+    archive: 0,
+    document: 0,
+    image: 0,
+    executable: 0,
+    other: 0
+  };
+  
+  let last7Days = 0;
+  let last30Days = 0;
+  let success = 0;
+  
+  history.forEach(item => {
+    categories[item.category]++;
+    
+    if (item.success) success++;
+    if (item.sentAt >= sevenDaysAgo) last7Days++;
+    if (item.sentAt >= thirtyDaysAgo) last30Days++;
+  });
+  
+  return {
+    total: history.length,
+    success,
+    failed: history.length - success,
+    categories,
+    last7Days,
+    last30Days
+  };
+}
 
 /**
  * 初始化 aria2 客户端
@@ -56,12 +230,17 @@ async function handleContextMenuClick(
   if (info.menuItemId === 'download-with-gdownload') {
     const url = info.linkUrl || info.srcUrl;
     if (url && tab?.id) {
+      const filename = url.split('/').pop() || 'download';
+      const fileType = getFileExtension(filename);
+      const category = getFileCategory(fileType);
+      
       await sendToGDownload([{
         id: Date.now().toString(),
         url,
-        filename: url.split('/').pop() || 'download',
+        filename: sanitizeFilename(filename),
         size: null,
-        fileType: '',
+        fileType,
+        category,
         selected: true,
         capturedAt: Date.now(),
         source: 'contextMenu'
@@ -93,20 +272,22 @@ async function sendToGDownload(links: Link[]): Promise<SendResult[]> {
   // 获取用户设置
   const result = await browserApi.storage.get([STORAGE_KEYS.SETTINGS]);
   const settings = result[STORAGE_KEYS.SETTINGS] || DEFAULT_SETTINGS;
+  const renameRules = settings.renameRules || DEFAULT_SETTINGS.renameRules;
 
   const results: SendResult[] = [];
   const seenFilenames = new Set<string>();
+  let renameIndex = 0;
 
-  for (const link of links) {
-    if (!link.selected) {
-      continue;
-    }
+  // 先过滤选中的链接
+  const selectedLinks = links.filter(l => l.selected);
 
+  for (const link of selectedLinks) {
     try {
-      // 1. 清理并去重文件名
-      let filename = sanitizeFilename(link.filename);
+      // 1. 应用重命名规则（如果启用）
+      let filename = applyRenameRules(link.filename, renameRules, renameIndex);
+      renameIndex++;
 
-      // 处理文件名重复
+      // 2. 处理文件名重复（在重命名之后）
       let counter = 1;
       const originalFilename = filename;
       const lastDotIndex = filename.lastIndexOf('.');
@@ -119,12 +300,12 @@ async function sendToGDownload(links: Link[]): Promise<SendResult[]> {
       }
       seenFilenames.add(filename);
 
-      // 2. 构建 aria2 选项
+      // 3. 构建 aria2 选项
       const options: Record<string, any> = {
         out: filename
       };
 
-      // 3. 构建请求头数组（根据用户设置决定是否发送）
+      // 4. 构建请求头数组（根据用户设置决定是否发送）
       const headers: string[] = [];
 
       // User-Agent (通常安全，默认发送)
@@ -152,7 +333,7 @@ async function sendToGDownload(links: Link[]): Promise<SendResult[]> {
         options.header = headers;
       }
 
-      // 4. 调用 aria2 添加下载
+      // 5. 调用 aria2 添加下载
       // 注意：aria2.addUri 的第一个参数是 URL 数组 [url]，不是嵌套数组
       const gid = await aria2Client.call('aria2.addUri', [link.url], options);
 
@@ -174,6 +355,27 @@ async function sendToGDownload(links: Link[]): Promise<SendResult[]> {
   const successCount = results.filter(r => r.success).length;
   const failCount = results.filter(r => !r.success).length;
   console.log(`[SendToGDownload] Summary: ${successCount} succeeded, ${failCount} failed`);
+
+  // 记录到历史记录
+  for (const result of results) {
+    try {
+      await addDownloadHistory({
+        url: result.link.url,
+        filename: result.link.filename,
+        size: result.link.size,
+        fileType: result.link.fileType,
+        category: result.link.category,
+        gid: result.gid,
+        success: result.success,
+        error: result.error,
+        addedAt: result.link.capturedAt,
+        source: result.link.source,
+        referer: result.link.referer
+      });
+    } catch (error) {
+      console.error('Failed to add download history:', error);
+    }
+  }
 
   return results;
 }
@@ -226,6 +428,259 @@ async function handleMessage(
             readyState: aria2Client?.getReadyState() || WebSocket.CLOSED
           }
         };
+
+      case 'getDownloadTasks': {
+        if (!aria2Client) {
+          return { success: false, error: 'aria2 client not initialized' };
+        }
+        
+        try {
+          const [activeStatuses, waitingStatuses, stoppedStatuses] = await Promise.all([
+            aria2Client.tellActive(),
+            aria2Client.tellWaiting(0, 100),
+            aria2Client.tellStopped(0, 100)
+          ]);
+          
+          const activeTasks = aria2StatusesToDownloadTasks(activeStatuses);
+          const waitingTasks = aria2StatusesToDownloadTasks(waitingStatuses);
+          const stoppedTasks = aria2StatusesToDownloadTasks(stoppedStatuses);
+          
+          const completedTasks = stoppedTasks.filter(t => t.status === 'complete');
+          const errorTasks = stoppedTasks.filter(t => t.status === 'error');
+          
+          return {
+            success: true,
+            data: {
+              activeTasks,
+              waitingTasks,
+              completedTasks,
+              errorTasks,
+              allTasks: [...activeTasks, ...waitingTasks, ...stoppedTasks]
+            }
+          };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to get download tasks'
+          };
+        }
+      }
+
+      case 'getGlobalStat': {
+        if (!aria2Client) {
+          return { success: false, error: 'aria2 client not initialized' };
+        }
+        
+        try {
+          const stat: Aria2GlobalStat = await aria2Client.getGlobalStat();
+          return {
+            success: true,
+            data: {
+              downloadSpeed: parseInt(stat.downloadSpeed || '0', 10),
+              uploadSpeed: parseInt(stat.uploadSpeed || '0', 10),
+              numActive: parseInt(stat.numActive || '0', 10),
+              numWaiting: parseInt(stat.numWaiting || '0', 10),
+              numStopped: parseInt(stat.numStopped || '0', 10)
+            }
+          };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to get global stat'
+          };
+        }
+      }
+
+      case 'pauseDownload': {
+        if (!aria2Client) {
+          return { success: false, error: 'aria2 client not initialized' };
+        }
+        
+        try {
+          const result = await aria2Client.pause(message.gid);
+          return { success: true, data: { gid: result } };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to pause download'
+          };
+        }
+      }
+
+      case 'resumeDownload': {
+        if (!aria2Client) {
+          return { success: false, error: 'aria2 client not initialized' };
+        }
+        
+        try {
+          const result = await aria2Client.unpause(message.gid);
+          return { success: true, data: { gid: result } };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to resume download'
+          };
+        }
+      }
+
+      case 'removeDownload': {
+        if (!aria2Client) {
+          return { success: false, error: 'aria2 client not initialized' };
+        }
+        
+        try {
+          const result = await aria2Client.remove(message.gid);
+          return { success: true, data: { gid: result } };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to remove download'
+          };
+        }
+      }
+
+      case 'forceRemoveDownload': {
+        if (!aria2Client) {
+          return { success: false, error: 'aria2 client not initialized' };
+        }
+        
+        try {
+          const result = await aria2Client.forceRemove(message.gid);
+          return { success: true, data: { gid: result } };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to force remove download'
+          };
+        }
+      }
+
+      case 'getDownloadHistory': {
+        try {
+          const history = await queryDownloadHistory(message.query);
+          return { success: true, data: history };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to get download history'
+          };
+        }
+      }
+
+      case 'getDownloadHistoryStats': {
+        try {
+          const stats = await getDownloadHistoryStats();
+          return { success: true, data: stats };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to get download history stats'
+          };
+        }
+      }
+
+      case 'addDownloadHistory': {
+        try {
+          const item = await addDownloadHistory(message.item);
+          return { success: true, data: item };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to add download history'
+          };
+        }
+      }
+
+      case 'updateDownloadHistory': {
+        try {
+          const item = await updateDownloadHistory(message.id, message.updates);
+          if (!item) {
+            return { success: false, error: 'History item not found' };
+          }
+          return { success: true, data: item };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to update download history'
+          };
+        }
+      }
+
+      case 'removeDownloadHistory': {
+        try {
+          const removed = await removeDownloadHistory(message.id);
+          return { success: removed, data: { removed } };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to remove download history'
+          };
+        }
+      }
+
+      case 'clearDownloadHistory': {
+        try {
+          await clearDownloadHistory(message.ids);
+          return { success: true };
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to clear download history'
+          };
+        }
+      }
+
+      case 'resendDownload': {
+        try {
+          const history = await getDownloadHistory();
+          const item = history.find(h => h.id === message.id);
+          
+          if (!item) {
+            return { success: false, error: 'History item not found' };
+          }
+          
+          // 重新发送这个下载
+          if (!aria2Client) {
+            return { success: false, error: 'aria2 client not initialized' };
+          }
+          
+          // 使用当前设置重新发送
+          const result = await sendToGDownload([{
+            id: `resend_${Date.now()}`,
+            url: item.url,
+            filename: item.filename,
+            size: item.size,
+            fileType: item.fileType,
+            category: item.category,
+            selected: true,
+            capturedAt: Date.now(),
+            source: 'manual',
+            referer: item.referer
+          }]);
+          
+          // 检查结果
+          const sendResult = result[0];
+          if (sendResult && sendResult.success) {
+            // 更新历史记录中的 gid
+            await updateDownloadHistory(message.id, {
+              gid: sendResult.gid,
+              success: true,
+              error: undefined
+            });
+            return { success: true, data: { gid: sendResult.gid } };
+          } else {
+            return { 
+              success: false, 
+              error: sendResult?.error || 'Failed to resend download' 
+            };
+          }
+        } catch (error) {
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : 'Failed to resend download'
+          };
+        }
+      }
 
       default:
         return { success: false, error: 'Unknown action' };

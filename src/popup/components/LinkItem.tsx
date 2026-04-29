@@ -1,9 +1,9 @@
 import React from 'react';
-import type { Link } from '@/shared/types';
+import type { Link, FileCategory } from '@/shared/types';
 import { useLinkStore } from '../stores/linkStore';
 import { Trash2, File, FileArchive, Video, Music, FileText, Image, Package } from 'lucide-react';
 import { formatFileSize } from '@/shared/utils/fileSize';
-import { getFileExtension } from '@/shared/utils/urlParser';
+import { FILE_CATEGORY_LABELS } from '@/shared/constants';
 
 interface LinkItemProps {
   link: Link;
@@ -12,29 +12,23 @@ interface LinkItemProps {
 function LinkItem({ link }: LinkItemProps) {
   const { toggleLink, removeLink } = useLinkStore();
 
-  const getFileIcon = () => {
-    const ext = getFileExtension(link.filename).toLowerCase();
-    
-    if (['.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm'].includes(ext)) {
-      return <Video size={20} color="var(--color-primary)" />;
+  const getFileIcon = (category: FileCategory) => {
+    switch (category) {
+      case 'video':
+        return <Video size={20} color="var(--color-primary)" />;
+      case 'audio':
+        return <Music size={20} color="var(--color-success)" />;
+      case 'archive':
+        return <FileArchive size={20} color="var(--color-warning)" />;
+      case 'document':
+        return <FileText size={20} color="var(--color-danger)" />;
+      case 'image':
+        return <Image size={20} color="var(--color-info)" />;
+      case 'executable':
+        return <Package size={20} color="var(--text-secondary)" />;
+      default:
+        return <File size={20} color="var(--text-secondary)" />;
     }
-    if (['.mp3', '.flac', '.wav', '.aac', '.ogg', '.m4a'].includes(ext)) {
-      return <Music size={20} color="var(--color-success)" />;
-    }
-    if (['.zip', '.rar', '.7z', '.tar', '.gz'].includes(ext)) {
-      return <FileArchive size={20} color="var(--color-warning)" />;
-    }
-    if (['.pdf', '.doc', '.docx', '.xls', '.xlsx'].includes(ext)) {
-      return <FileText size={20} color="var(--color-danger)" />;
-    }
-    if (['.jpg', '.jpeg', '.png', '.gif', '.webp'].includes(ext)) {
-      return <Image size={20} color="var(--color-info)" />;
-    }
-    if (['.exe', '.msi', '.dmg', '.apk'].includes(ext)) {
-      return <Package size={20} color="var(--text-secondary)" />;
-    }
-    
-    return <File size={20} color="var(--text-secondary)" />;
   };
 
   return (
@@ -91,7 +85,7 @@ function LinkItem({ link }: LinkItemProps) {
 
       {/* File Icon */}
       <div style={{ flexShrink: 0 }}>
-        {getFileIcon()}
+        {getFileIcon(link.category)}
       </div>
 
       {/* File Info */}
@@ -106,15 +100,31 @@ function LinkItem({ link }: LinkItemProps) {
         }}>
           {link.filename}
         </div>
-        {link.size !== null && (
-          <div style={{
-            fontSize: '11px',
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          marginTop: '2px'
+        }}>
+          {link.size !== null && (
+            <span style={{
+              fontSize: '11px',
+              color: 'var(--text-secondary)'
+            }}>
+              {formatFileSize(link.size)}
+            </span>
+          )}
+          <span style={{
+            fontSize: '10px',
+            padding: '2px 6px',
+            backgroundColor: 'var(--fill-light)',
+            borderRadius: '4px',
             color: 'var(--text-secondary)',
-            marginTop: '2px'
+            textTransform: 'capitalize'
           }}>
-            {formatFileSize(link.size)}
-          </div>
-        )}
+            {FILE_CATEGORY_LABELS[link.category]}
+          </span>
+        </div>
       </div>
 
       {/* Delete Button */}

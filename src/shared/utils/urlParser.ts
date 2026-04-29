@@ -1,4 +1,5 @@
-import type { Link } from '@/shared/types';
+import type { Link, FileCategory, RenameRules, NumberingFormat, Aria2DownloadStatus, DownloadTask } from '@/shared/types';
+import { FILE_TYPE_CATEGORIES, MIME_TYPE_CATEGORIES, DOWNLOAD_STATUS_LABELS } from '@/shared/constants';
 
 /**
  * 从 URL 中提取文件名
@@ -67,6 +68,53 @@ function extractFilenameFromQueryParams(urlObj: URL): string | undefined {
 export function getFileExtension(filename: string): string {
   const match = filename.match(/\.[^.]+$/);
   return match ? match[0].toLowerCase() : '';
+}
+
+/**
+ * 根据文件扩展名获取文件分类
+ */
+export function getCategoryFromExtension(extension: string): FileCategory {
+  const ext = extension.toLowerCase();
+
+  for (const [category, extensions] of Object.entries(FILE_TYPE_CATEGORIES)) {
+    if (extensions.includes(ext)) {
+      return category as FileCategory;
+    }
+  }
+
+  return 'other';
+}
+
+/**
+ * 根据 MIME 类型获取文件分类
+ */
+export function getCategoryFromMimeType(mimeType: string): FileCategory {
+  if (!mimeType) return 'other';
+
+  const type = mimeType.toLowerCase();
+
+  for (const [pattern, category] of Object.entries(MIME_TYPE_CATEGORIES)) {
+    if (type.startsWith(pattern) || type.includes(pattern)) {
+      return category;
+    }
+  }
+
+  return 'other';
+}
+
+/**
+ * 获取文件分类（综合扩展名和 MIME 类型）
+ * 优先级：MIME 类型 > 扩展名
+ */
+export function getFileCategory(extension: string, mimeType?: string): FileCategory {
+  if (mimeType) {
+    const fromMime = getCategoryFromMimeType(mimeType);
+    if (fromMime !== 'other') {
+      return fromMime;
+    }
+  }
+
+  return getCategoryFromExtension(extension);
 }
 
 /**
@@ -297,4 +345,322 @@ export function sanitizeLinkForStorage(link: Link): Link {
  */
 export function sanitizeLinksForStorage(links: Link[]): Link[] {
   return links.map(sanitizeLinkForStorage);
+}
+
+// ========== 批量重命名工具函数 ==========
+
+/**
+ * 格式化序号
+ */
+export function formatNumber(num: number, format: NumberingFormat): string {
+  switch (format) {
+    case 'leadingZero':
+    case 'twoDigits':
+      return num.toString().padStart(2, '0');
+    case 'threeDigits':
+      return num.toString().padStart(3, '0');
+    default:
+      return num.toString();
+  }
+}
+
+/**
+ * 分离文件名和扩展名
+ */
+export function splitFilename(filename: string): { name: string; ext: string } {
+  const lastDotIndex = filename.lastIndexOf('.');
+  if (lastDotIndex > 0) {
+    return {
+      name: filename.substring(0, lastDotIndex),
+      ext: filename.substring(lastDotIndex)
+    };
+  }
+  return { name: filename, ext: '' };
+}
+
+/**
+ * 过滤特殊字符
+ */
+export function filterSpecialChars(filename: string, customChars?: string): string {
+  let result = filename;
+  
+  // 标准特殊字符（Windows/Mac 不允许的字符）
+  result = result.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+  
+  // 自定义要移除的字符
+  if (customChars && customChars.length > 0) {
+    const escapedChars = customChars.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    result = result.replace(new RegExp(`[${escapedChars}]`, 'g'), '_');
+  }
+  
+  // 合并连续的下划线
+  result = result.replace(/_+/g, '_');
+  
+  // 移除开头和结尾的下划线
+  result = result.replace(/^_+|_+$/g, '');
+  
+  return result;
+}
+
+/**
+ * 应用重命名规则到单个文件名
+ * @param filename 原始文件名
+ * @param rules 重命名规则
+ * @param index 序号索引（用于序号编排）
+ */
+export function applyRenameRules(
+  filename: string,
+  rules: RenameRules,
+  index: number = 0
+): string {
+  if (!rules.enabled) {
+    return sanitizeFilename(filename);
+  }
+
+  const { name, ext } = splitFilename(filename);
+  let result = name;
+
+  // 1. 过滤特殊字符
+  if (rules.filterSpecialChars) {
+    result = filterSpecialChars(result, rules.customCharsToRemove);
+  }
+
+  // 2. 替换空格
+  if (rules.replaceSpaces) {
+    result = result.replace(/\s+/g, rules.spaceReplacement || '_');
+  }
+
+  // 3. 大小写转换
+  if (rules.lowercase) {
+    result = result.toLowerCase();
+  } else if (rules.uppercase) {
+    result = result.toUpperCase();
+  }
+
+  // 4. 序号编排
+  if (rules.numberingEnabled) {
+    const num = rules.numberingStart + index * rules.numberingStep;
+    const formattedNum = formatNumber(num, rules.numberingFormat);
+    const separator = rules.numberingSeparator || '_';
+
+    switch (rules.numberingPosition) {
+      case 'prefix':
+        result = `${formattedNum}${separator}${result}`;
+        break;
+      case 'suffix':
+        result = `${result}${separator}${formattedNum}`;
+        break;
+      case 'replace':
+        result = formattedNum;
+        break;
+    }
+  }
+
+  // 5. 前缀和后缀
+  if (rules.prefix) {
+    result = rules.prefix + result;
+  }
+  if (rules.suffix) {
+    result = result + rules.suffix;
+  }
+
+  // 组合文件名和扩展名
+  const finalFilename = result + ext;
+
+  // 最后清理非法字符
+  return sanitizeFilename(finalFilename);
+}
+
+/**
+ * 批量应用重命名规则
+ * @param filenames 文件名数组
+ * @param rules 重命名规则
+ */
+export function applyBatchRenameRules(
+  filenames: string[],
+  rules: RenameRules
+): string[] {
+  if (!rules.enabled) {
+    return filenames.map(sanitizeFilename);
+  }
+
+  return filenames.map((filename, index) => 
+    applyRenameRules(filename, rules, index)
+  );
+}
+
+// ========== 下载任务工具函数 ==========
+
+/**
+ * 格式化文件大小
+ */
+export function formatFileSize(bytes: number): string {
+  if (bytes === 0) return '0 B';
+  
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  const k = 1024;
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  
+  const size = bytes / Math.pow(k, i);
+  const decimals = i >= 2 ? 2 : 1;
+  
+  return `${size.toFixed(decimals)} ${units[i]}`;
+}
+
+/**
+ * 格式化下载速度
+ */
+export function formatSpeed(bytesPerSecond: number): string {
+  if (bytesPerSecond === 0) return '0 B/s';
+  
+  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+  const k = 1024;
+  const i = Math.floor(Math.log(bytesPerSecond) / Math.log(k));
+  
+  const speed = bytesPerSecond / Math.pow(k, i);
+  const decimals = i >= 2 ? 2 : 1;
+  
+  return `${speed.toFixed(decimals)} ${units[i]}`;
+}
+
+/**
+ * 格式化剩余时间（ETA）
+ */
+export function formatETA(seconds: number): string {
+  if (!seconds || seconds === Infinity || seconds < 0) return '--:--';
+  
+  if (seconds < 60) {
+    return `${Math.floor(seconds)}秒`;
+  }
+  
+  if (seconds < 3600) {
+    const minutes = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    return `${minutes}分${secs}秒`;
+  }
+  
+  if (seconds < 86400) {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    return `${hours}时${minutes}分`;
+  }
+  
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  return `${days}天${hours}时`;
+}
+
+/**
+ * 从 aria2 文件列表中提取文件名
+ */
+function getFilenameFromAria2Files(files: Aria2DownloadStatus['files']): string {
+  if (!files || files.length === 0) {
+    return 'unknown';
+  }
+  
+  // 获取第一个文件的路径
+  const firstFile = files[0];
+  const path = firstFile.path;
+  
+  // 从路径中提取文件名
+  if (path) {
+    const parts = path.split(/[/\\]/);
+    const filename = parts[parts.length - 1];
+    if (filename && filename.length > 0) {
+      return filename;
+    }
+  }
+  
+  return 'unknown';
+}
+
+/**
+ * 从 aria2 文件列表中提取 URL
+ */
+function getUrlFromAria2Files(files: Aria2DownloadStatus['files']): string {
+  if (!files || files.length === 0) {
+    return '';
+  }
+  
+  const firstFile = files[0];
+  const uris = firstFile.uris;
+  
+  if (uris && uris.length > 0) {
+    return uris[0].uri;
+  }
+  
+  return '';
+}
+
+/**
+ * 将 aria2 原始状态转换为 DownloadTask
+ */
+export function aria2StatusToDownloadTask(
+  status: Aria2DownloadStatus
+): DownloadTask {
+  const totalLength = parseInt(status.totalLength || '0', 10);
+  const completedLength = parseInt(status.completedLength || '0', 10);
+  const downloadSpeed = parseInt(status.downloadSpeed || '0', 10);
+  const uploadSpeed = parseInt(status.uploadSpeed || '0', 10);
+  const connections = parseInt(status.connections || '0', 10);
+  
+  // 计算进度
+  const progress = totalLength > 0 
+    ? Math.min(100, Math.round((completedLength / totalLength) * 100)) 
+    : 0;
+  
+  // 计算预计剩余时间
+  let eta: number | undefined;
+  if (downloadSpeed > 0 && totalLength > 0) {
+    const remaining = totalLength - completedLength;
+    if (remaining > 0) {
+      eta = Math.floor(remaining / downloadSpeed);
+    }
+  }
+  
+  // 获取文件名
+  const filename = getFilenameFromAria2Files(status.files);
+  
+  // 获取 URL
+  const url = getUrlFromAria2Files(status.files);
+  
+  const task: DownloadTask = {
+    gid: status.gid,
+    filename,
+    url,
+    
+    status: status.status,
+    statusText: DOWNLOAD_STATUS_LABELS[status.status] || status.status,
+    
+    totalLength,
+    completedLength,
+    progress,
+    
+    downloadSpeed,
+    uploadSpeed,
+    
+    connections,
+    
+    errorCode: status.errorCode ? parseInt(status.errorCode, 10) : undefined,
+    errorMessage: status.errorMessage,
+    
+    addedAt: Date.now(),
+    
+    // 派生字段
+    eta,
+    formattedSpeed: formatSpeed(downloadSpeed),
+    formattedTotal: formatFileSize(totalLength),
+    formattedCompleted: formatFileSize(completedLength)
+  };
+  
+  return task;
+}
+
+/**
+ * 批量转换 aria2 状态为 DownloadTask 数组
+ */
+export function aria2StatusesToDownloadTasks(
+  statuses: Aria2DownloadStatus[]
+): DownloadTask[] {
+  return statuses.map(status => aria2StatusToDownloadTask(status));
 }
