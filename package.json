@@ -22,6 +22,7 @@
     "package:edge": "npm run build:edge && cd dist && powershell Compress-Archive -Path * -DestinationPath ../gdownload-extension-edge.zip -Force"
   },
   "dependencies": {
+    "@rollup/rollup-win32-x64-msvc": "^4.60.2",
     "@tanstack/react-virtual": "^3.0.0",
     "lodash-es": "^4.17.21",
     "lucide-react": "^0.294.0",
